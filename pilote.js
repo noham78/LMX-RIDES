@@ -1,0 +1,103 @@
+// pilote.js — pilote articulé : corps MakeHuman (CC0), vêtements simulés, mains sur le guidon et pieds sur les repose-pieds par cinématique inverse
+import * as THREE from 'three';
+const V3 = THREE.Vector3, Q4 = THREE.Quaternion, V = a => new V3(a[0], a[1], a[2]), RAD = Math.PI / 180, clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+// points de contact de chaque moto, côté droit : centre et axe de la poignée, repose-pied, assise
+const POSTE = {"450":{"g":[1.0413,1.1528,0.352],"ax":[-0.0225,0.0068,0.118],"pied":[0.592,0.36,0.2],"assise":[0.545,0.902],"plat":0},"125":{"g":[1.03,1.1356,0.3472],"ax":[-0.0225,0.0068,0.118],"pied":[0.584,0.3527,0.1973],"assise":[0.5376,0.8873],"plat":0},"560":{"g":[1.1167,1.0315,0.303],"ax":[-0.033,-0.008,0.125],"pied":[0.985,0.466,0.228],"assise":[0.66,0.8],"plat":1},"750":{"g":[1.0911,1.1011,0.363],"ax":[-0.033,-0.008,0.125],"pied":[1.01,0.512,0.215],"assise":[0.66,0.848],"plat":1},"E":{"g":[0.8997,1.0126,0.3025],"ax":[-0.0225,0.0068,0.118],"pied":[0.5087,0.3299,0.1719],"assise":[0.4039,0.8154],"plat":0},"85":{"g":[0.8691,0.9504,0.2955],"ax":[-0.0225,0.0068,0.118],"pied":[0.497,0.2865,0.1679],"assise":[0.4575,0.7415],"plat":0}};
+const GUIDON = [[0, 0, 1], [-.030, .075, .97], [.022, -.032, 1.04]];   // écart des poignées selon le guidon monté (x, y, écartement)
+export const TENUES = [
+  { nom: 'Noir et violet', c: { veste: '#1b1c20', veste2: '#4b2a8f', pantalon: '#191a1e', cagoule: '#101013', chaussure: '#5a35b8', bulle: '#8f63ff', sacoche: '#141417' } },
+  { nom: 'Tout noir', c: { veste: '#17181b', veste2: '#101114', pantalon: '#17181b', cagoule: '#0d0d0f', chaussure: '#1c1d20', bulle: '#e8501c', sacoche: '#121214' } },
+  { nom: 'Gris chiné', c: { veste: '#73767c', veste2: '#4a4c52', pantalon: '#6c6f75', cagoule: '#151518', chaussure: '#b9bcc2', bulle: '#1f7fe0', sacoche: '#18181b' } },
+  { nom: 'Bleu nuit', c: { veste: '#15203c', veste2: '#e6e7ea', pantalon: '#15203c', cagoule: '#0e0f13', chaussure: '#2b62d9', bulle: '#5fd0ff', sacoche: '#16171a' } } ];
+export const PEAUX = ['#f0c8ac', '#d6a07c', '#b27a54', '#7d4f33', '#4c2f20'];
+const tenue0 = { t: 0, ...TENUES[0].c, peau: PEAUX[2], sac: true, visible: true };
+export const tenue = s => ({ ...tenue0, ...(s || {}) });
+// ---- tissu : trame et mailles en relief, calculées sur la position de repos
+const POV = { value: 0 };   // 1re personne : on n'affiche que les bras et les jambes
+const TRAME = { veste: 1, veste2: 1, pantalon: 2, cagoule: 3, bord: 0, sacoche: 4, sangle: 4, chaussure: 5, peau: 6, visage: 6 };
+function matiere(d) {
+  const m = new THREE.MeshPhysicalMaterial({ roughness: d.r, metalness: d.m === 'metal' ? 1 : 0, side: ['veste', 'veste2', 'pantalon', 'bord', 'cagoule'].includes(d.m) ? THREE.DoubleSide : THREE.FrontSide }); m.name = d.m; m.color.setRGB(...d.c);
+  if (/veste|pantalon|cagoule/.test(d.m)) { m.sheen = .22; m.sheenRoughness = .6; } if (d.m === 'bulle') { m.clearcoat = 1; m.clearcoatRoughness = .05; m.roughness = .18; } if (d.m === 'oeil' || d.m === 'iris' || d.m === 'pupille') { m.clearcoat = 1; m.clearcoatRoughness = .02; } 
+  const u = m.userData.u = { uTr: { value: TRAME[d.m] || 0 }, uPov: POV };
+  m.onBeforeCompile = s => { Object.assign(s.uniforms, u);
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aT;attribute float aM;varying float vM;varying vec4 vT;varying vec3 vP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvT=aT;vM=aM;vP=position;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
+varying vec4 vT;varying float vM;varying vec3 vP;uniform int uTr;uniform float uPov;
+float h1(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float n1(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h1(i),h1(i+vec2(1,0)),f.x),mix(h1(i+vec2(0,1)),h1(i+vec2(1,1)),f.x),f.y);}
+float haut(vec3 p){vec2 q=vec2(p.z+p.x*.7,p.y+p.x*.4);if(uTr==1)return (sin(q.x*2600.)*sin(q.y*2600.))*.35+n1(q*260.)*.4;if(uTr==2)return sin(q.x*3300.+sin(q.y*2400.)*.8)*.45+n1(q*320.)*.4;if(uTr==3)return sin((p.z*1.+p.x*1.)*2100.)*.7+sin(p.y*2600.)*.3;if(uTr==4){vec2 c=q*900.;return (mod(floor(c.x)+floor(c.y),2.)<1.?sin(fract(c.x)*3.14):sin(fract(c.y)*3.14))*.9;}if(uTr==5){vec2 c=fract(q*vec2(420.,420.)+vec2(floor(q.y*420.)*.5,0.))-.5;return smoothstep(.12,.34,length(c));}if(uTr==6)return n1(q*1500.)*.45+n1(q*520.)*.55;return 0.;}`)
+      .replace('#include <map_fragment>', `if(uPov>.5&&vM<.55)discard;diffuseColor.rgb*=vT.rgb*vT.rgb*10.;{float px=max(fwidth(vP.x),max(fwidth(vP.y),fwidth(vP.z))),w=1.-smoothstep(.0002,.0011,px);float h=haut(vP);if(uTr>0)diffuseColor.rgb*=mix(1.,(uTr==6?.93:.72)+(uTr==6?.14:.5)*h,w);if(uTr==1||uTr==2||uTr==3)diffuseColor.rgb*=.92+.16*n1(vP.xy*38.+vP.z*21.);}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+{float px=max(fwidth(vP.x),max(fwidth(vP.y),fwidth(vP.z))),w=1.-smoothstep(.0002,.0010,px);if(uTr>0&&w>0.){float h=haut(vP);vec3 sx=dFdx(-vViewPosition),sy=dFdy(-vViewPosition);vec3 r1=cross(sy,normal),r2=cross(normal,sx);float de=dot(sx,r1);float k=(uTr==6?.00010:.00022)*w;vec3 g=sign(de)*(dFdx(h)*r1+dFdy(h)*r2)*k;normal=normalize(abs(de)*normal-g);}}`)
+      .replace('#include <aomap_fragment>', `{float ao=vT.a;reflectedLight.indirectDiffuse*=ao;reflectedLight.indirectSpecular*=ao*ao;reflectedLight.directDiffuse*=mix(1.,ao,.35);}`); };
+  m.customProgramCacheKey = () => 'pilote1'; return m; }
+const base = (d, n, M) => { const x = d.clone().normalize(), y = n.clone().addScaledVector(x, -n.dot(x)).normalize(), z = new V3().crossVectors(x, y); return M.makeBasis(x, y, z); };
+const MA = new THREE.Matrix4(), MB = new THREE.Matrix4(); const aligner = (d0, n0, d1, n1) => new Q4().setFromRotationMatrix(base(d1, n1, MB).multiply(base(d0, n0, MA).transpose()));
+const rot = (x, y, z, a) => new Q4().setFromAxisAngle(new V3(x, y, z).normalize(), a);
+
+export class Pilote extends THREE.Group {
+  constructor(D) {
+    super(); this.name = 'pilote'; const bin = Uint8Array.from(atob(D.b), c => c.charCodeAt(0)).buffer; D.b = null;
+    this.os = D.os.map(o => { const b = new THREE.Bone(); b.name = o.n; b.userData.X = V(o.x); return b; }); this.b = {}; this.X0 = {}; this.par = {}; this.G = {}; this.X = {};
+    D.os.forEach((o, i) => { const b = this.os[i], p = D.os[o.p]; this.b[o.n] = b; this.X0[o.n] = V(o.x); this.par[o.n] = p?.n; b.position.copy(V(o.x)); if (p) { b.position.sub(V(p.x)); this.os[o.p].add(b); } this.G[o.n] = new Q4(); this.X[o.n] = V(o.x); });
+    this.add(this.os[0]); this.ordre = D.os.map(o => o.n); this.updateMatrixWorld(true); const sk = new THREE.Skeleton(this.os); this.m = {};
+    for (const d of D.mail) { if (d.m === 'chaussure') { const a = new Uint8Array(bin, d.o[4], d.nv * 4); for (let i = 0; i < a.length; i += 4) { const b = a[i + 2] / 255, t = clamp((b * b * 10 - .6) / 8.9, 0, 1); a[i] = a[i + 1] = a[i + 2] = Math.sqrt((.07 + .93 * t) / 10) * 255; } }
+      const g = new THREE.BufferGeometry(), n = d.nv, o = d.o, po = new Uint16Array(bin, o[0], n * 3), f = new Float32Array(n * 3); for (let i = 0; i < f.length; i++) f[i] = po[i] / 65535 * 3 - 1; const no = new Int8Array(bin, o[1], n * 3), nf = new Float32Array(n * 3); for (let i = 0; i < nf.length; i++) nf[i] = no[i] / 127;
+      g.setAttribute('position', new THREE.BufferAttribute(f, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nf, 3)); g.setAttribute('skinIndex', new THREE.BufferAttribute(new Uint8Array(bin, o[2], n * 4), 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(new Uint8Array(bin, o[3], n * 4), 4, true)); g.setAttribute('aT', new THREE.BufferAttribute(new Uint8Array(bin, o[4], n * 4), 4, true)); { const I = new Uint8Array(bin, o[2], n * 4), W = new Uint8Array(bin, o[3], n * 4), M = new Float32Array(n), ok = this.ordre.map(k => /^bras\./.test(k) ? .5 : +/^(avbras|torsion|main|d\d\d|cuisse|jambe|pied|orteils)\./.test(k)); for (let i = 0; i < n * 4; i++) M[i >> 2] += ok[I[i]] * W[i] / 255; if (/sac|sangle|metal/.test(d.m)) M.fill(0); g.setAttribute('aM', new THREE.BufferAttribute(M, 1)); }
+      g.setIndex(new THREE.BufferAttribute(n > 65535 ? new Uint32Array(bin, o[5], d.ni) : new Uint16Array(bin, o[5], d.ni), 1));
+      const s = new THREE.SkinnedMesh(g, matiere(d)); s.name = d.m; s.frustumCulled = false; s.castShadow = !['oeil', 'iris', 'pupille', 'lacet', 'metal'].includes(d.m); s.receiveShadow = true; s.bind(sk, new THREE.Matrix4()); this.add(s); this.m[d.m] = s; }
+    const p = POSTE['450'], X = this.X0; this.r = {};
+    for (const s of ['R', 'L']) { const k = s === 'R' ? 1 : -1, m = v => new V3(v[0], v[1], v[2] * k); this.r[s] = { k, main: X['main.' + s].clone().sub(m(p.g)), ax: m(p.ax).normalize(), pied: X['pied.' + s].clone().sub(m(p.pied)), l1: X['bras.' + s].distanceTo(X['avbras.' + s]), l2: X['avbras.' + s].distanceTo(X['main.' + s]), j1: X['cuisse.' + s].distanceTo(X['jambe.' + s]), j2: X['jambe.' + s].distanceTo(X['pied.' + s]) }; }
+    this.dRef = X['bras.R'].distanceTo(X['main.R']); this.seat = X.bassin.clone().sub(new V3(p.assise[0], p.assise[1], 0)); this.oeil = new V3(.085, .052, 0);
+    this.e = { corps: 0, av: 0, roul: 0, dir: 0, lev: 0, sol: 1, incl: 0, frein: 0, gaz: 0, tan: 0, brk: 0 }; this.libre = null; }
+  habiller(s) { const M = this.m, c = (n, h) => M[n]?.material.color.set(h); c('veste', s.veste); c('veste2', s.veste2); c('pantalon', s.pantalon); c('cagoule', s.cagoule); c('bulle', s.bulle); c('sacoche', s.sacoche); c('sangle', s.sacoche); c('peau', s.peau); c('visage', s.peau);
+    c('chaussure', s.chaussure);
+    for (const n of ['sacoche', 'sangle']) M[n].visible = s.sac; for (const n of ['veste', 'veste2', 'pantalon', 'cagoule']) M[n].material.sheenColor.copy(M[n].material.color).lerp(new THREE.Color('#fff'), .12); this.s = s; }
+  tete(v) { POV.value = v ? 0 : 1; for (const n of ['cagoule', 'visage', 'oeil', 'iris', 'pupille']) this.m[n].visible = v; }
+  _fk(n) { const p = this.par[n]; if (!p) return; this.X[n].copy(this.X0[n]).sub(this.X0[p]).applyQuaternion(this.G[p]).add(this.X[p]); }
+  _deux(n1, n2, n3, B, l1, l2, pole) { // deux os : place le coude (ou le genou) puis oriente les os depuis la pose de liaison
+    const X = this.X, X0 = this.X0, A = X[n1], d = B.clone().sub(A), L = clamp(d.length(), .05, (l1 + l2) * .997); d.normalize(); const a = (l1 * l1 - l2 * l2 + L * L) / (2 * L), h = Math.sqrt(Math.max(0, l1 * l1 - a * a)), p = pole.clone().addScaledVector(d, -pole.dot(d)).normalize();
+    X[n2].copy(A).addScaledVector(d, a).addScaledVector(p, h); X[n3].copy(A).addScaledVector(d, L); const u0 = X0[n2].clone().sub(X0[n1]), f0 = X0[n3].clone().sub(X0[n2]), N0 = new V3().crossVectors(u0, f0), u = X[n2].clone().sub(A), f = X[n3].clone().sub(X[n2]), N = new V3().crossVectors(u, f);
+    this.G[n1].copy(aligner(u0, N0, u, N)); this.G[n2].copy(aligner(f0, N0, f, N)); }
+  _dos(a, roul, lac) { const G = this.G; for (const [n, k] of [['dos1', .34], ['dos2', .7], ['dos3', 1]]) { G[n].copy(G.bassin).premultiply(rot(0, 0, 1, a * k)).premultiply(rot(1, 0, 0, roul * k)).premultiply(rot(0, 1, 0, lac * k)); this._fk(n); } for (const s of ['R', 'L']) { G['clav.' + s].copy(G.dos3); this._fk('clav.' + s); this._fk('bras.' + s); } }
+  /** m : physique, n : moto, g3 : groupes de Moto3D, gui : guidon monté, cadre : échelle, regard : vue 1re personne */
+  maj(m, n, g3, gui, ech, dt) {
+    const e = this.e, P = POSTE[n], G = this.G, X = this.X, X0 = this.X0, v = (k, c, r) => e[k] += (c - e[k]) * Math.min(1, dt * r), u = Math.abs(m.u), lent = clamp(1 - (u - .5) / 1.4, 0, 1), enAir = m.air > .06 ? 1 : 0;
+    const haut_ = m.air > .06 || m.impact > .1 ? 1 : 0; v('corps', m.corps, 9); v('dir', m.cmd.direction, 6); v('roul', m.phi, 10); v('sol', lent * (m.air > .05 ? 0 : 1), 5); v('lev', haut_, haut_ ? 9 : 4); v('incl', clamp(m.ax / 9, -1, 1), 5); v('frein', m.cmd.freinAr, 12); v('brk', m.cmd.freinAv, 12); v('gaz', m.gazEff || 0, 14); v('tan', m.theta, 9);
+    // bassin : glisse sur la selle, se lève sur les sauts
+    const c = e.corps, l = e.lev * (P.plat ? .35 : 1); X.bassin.copy(this.seat).add(new V3(P.assise[0], P.assise[1], 0)); X.bassin.x += c < 0 ? c * (P.plat ? .10 : .17) : c * (P.plat ? .05 : .13); X.bassin.y += .11 * l + Math.max(0, c) * .02 + Math.max(0, -c) * .006; X.bassin.z += -e.roul * .10 * (1 - e.sol) - e.sol * .02;
+    G.bassin.copy(rot(0, 0, 1, -c * .10 - l * .25)).premultiply(rot(1, 0, 0, -e.roul * .10 - e.sol * .04)); 
+    // mains : suivent le guidon, son axe de direction et la rotation de la poignée de gaz
+    const qs = g3.steer.quaternion, ps = g3.steer.position, D = GUIDON[gui] || GUIDON[0], H = {}, W = {};
+    for (const s of ['R', 'L']) { const r = this.r[s], g = new V3(P.g[0] + D[0] * ech, P.g[1] + D[1] * ech, P.g[2] * D[2] * r.k), ax = new V3(P.ax[0], P.ax[1], P.ax[2] * r.k).normalize(), q = new Q4().setFromUnitVectors(r.ax, ax).premultiply(qs); if (s === 'R') q.premultiply(new Q4().setFromAxisAngle(ax.clone().applyQuaternion(qs), e.gaz * .42)); g.sub(ps).applyQuaternion(qs).add(ps); W[s] = q; H[s] = r.main.clone().applyQuaternion(q).add(g); }
+    // buste : cherche l'angle qui garde les coudes pliés juste comme il faut
+    const vis = this.dRef + (P.plat ? .02 : 0) + Math.max(0, -c) * .10 + Math.max(0, e.incl) * .02 - Math.max(0, c) * .05, mi = H.R.clone().add(H.L).multiplyScalar(.5), roul = -e.roul * .28 * (1 - e.sol), lac = -(m.deltaVue ?? m.delta) * .30 - e.dir * .05; let a = this.a ?? 0, lo = -1.05, hi = .55;
+    const ecart = a => { this._dos(a, roul, lac); return (X['bras.R'].distanceTo(H.R) + X['bras.L'].distanceTo(H.L)) / 2 - vis; }; for (let i = 0; i < 9; i++) { a = (lo + hi) / 2; if (ecart(a) > 0) hi = a; else lo = a; } if (this.a !== undefined) a = this.a + (a - this.a) * Math.min(1, dt * 14); this.a = a; this._dos(a, roul, lac);
+    // tête : garde l'horizon et regarde dans le virage
+    const tq = rot(0, 0, 1, clamp(-e.tan * .75, -.75, .35) - .03).premultiply(rot(1, 0, 0, -e.roul * .55)).premultiply(rot(0, 1, 0, -e.dir * .32 * (1 - e.sol * .5))); G.cou.copy(G.dos3).slerp(tq, .5); this._fk('cou'); G.tete.copy(tq); this._fk('tete');
+    for (const s of ['R', 'L']) { const r = this.r[s], q = '.' + s; this._deux('bras' + q, 'avbras' + q, 'main' + q, H[s], r.l1, r.l2, new V3(-.35, -.18 - Math.max(0, -c) * .5, .9 * r.k)); G['main' + q].copy(W[s]);
+      { const f = X0['main' + q].clone().sub(X0['avbras' + q]).normalize(), R = G['avbras' + q].clone().invert().multiply(W[s]), t = new Q4(f.x * (R.x * f.x + R.y * f.y + R.z * f.z), f.y * (R.x * f.x + R.y * f.y + R.z * f.z), f.z * (R.x * f.x + R.y * f.y + R.z * f.z), R.w).normalize(); G['torsion' + q].copy(G['avbras' + q]).multiply(new Q4().slerp(t, .6)); this._fk('torsion' + q); }
+      for (let d = 1; d < 6; d++) for (let k = 1; k < 4; k++) { const nn = `d${d}${k}${q}`; G[nn].copy(W[s]); if (d === 2) { const fr = s === 'R' ? e.brk : m.cmd.embrayage; G[nn].premultiply(new Q4().setFromAxisAngle(r.ax.clone().applyQuaternion(W[s]), -r.k * -.22 * (1 - fr) * (k === 1 ? 1 : .8))); } this._fk(nn); }
+      // jambes
+      this.G['cuisse' + q].identity(); this._fk('cuisse' + q); const pq = rot(0, 0, 1, (P.plat ? 11 : 0) * RAD - (s === 'R' ? e.frein * .16 : 0) + Math.min(0, e.tan) * 0), pi = new V3(P.pied[0], P.pied[1], P.pied[2] * r.k), at = r.pied.clone().applyQuaternion(pq).add(pi); let ecr = .16;
+      if (s === 'L' && e.sol > .01) { // pied gauche au sol à l'arrêt
+        const t = e.sol * e.sol * (3 - 2 * e.sol), y = -(m.y - m.cz - m.sol(m.X, m.Z)) + .118, so = new V3(P.pied[0] - (P.plat ? .28 : .02), y, -(P.plat ? .40 : .36)), dd = so.clone().sub(X['cuisse.L']), L = (r.j1 + r.j2) * .985; let po = .0; if (dd.length() > L) { const manque = dd.length() - L; so.addScaledVector(dd.normalize(), -manque); po = Math.min(.55, manque * 5); } so.y = Math.max(so.y, y); at.lerp(so, t); at.y += Math.sin(t * Math.PI) * .05; at.z -= Math.sin(t * Math.PI) * .06; pq.slerp(rot(0, 0, 1, -po).premultiply(rot(0, 1, 0, .20)), t); ecr = .16 + .3 * t; }
+      this._deux('cuisse' + q, 'jambe' + q, 'pied' + q, at, r.j1, r.j2, new V3(1, .25, ecr * r.k)); G['pied' + q].copy(pq); G['orteils' + q].copy(pq); this._fk('orteils' + q); }
+    this._poser(); }
+  _poser() { for (const n of this.ordre) { const b = this.b[n], p = this.par[n]; if (p) b.quaternion.copy(this.G[p]).invert().multiply(this.G[n]); else { b.quaternion.copy(this.G[n]); b.position.copy(this.X[n]); } } }
+  /** point entre les deux yeux, dans le repère de la moto */
+  yeux(c) { return c.copy(this.oeil).applyQuaternion(this.G.tete).add(this.X.tete); }
+  // ---- chute : le pilote quitte la moto, roule puis glisse à plat ventre
+  ejecter(scene, m) { this.updateMatrixWorld(true); const p = new V3(), q = new Q4(), s = new V3(), M = new THREE.Matrix4(); this.matrixWorld.decompose(p, q, s); const h = this.X.bassin.clone().applyQuaternion(q).add(p); scene.add(this); const V0 = Math.hypot(...m.vC), dir = new V3(m.vC[0], 0, m.vC[1]); if (V0 < .5) dir.set(Math.cos(m.psi), 0, Math.sin(m.psi)); dir.normalize(); const arr = /Retourn/.test(m.chute); 
+    this.libre = { h, q, v: new V3(m.vC[0] * .95 + dir.x * (arr ? -.8 : 1.3) - dir.z * (m.cote || 1) * (arr ? .3 : 1.5), clamp(m.w * .4 + 1.4 + V0 * .05, .8, 3.2), m.vC[1] * .95 + dir.z * (arr ? -.8 : 1.3) + dir.x * (m.cote || 1) * (arr ? .3 : 1.5)), psi: Math.atan2(dir.z, dir.x) + (arr ? .1 : (m.cote || 1) * .35), dos: arr, t: 0, G0: Object.fromEntries(this.ordre.map(n => [n, this.G[n].clone()])), sol: m.sol, tour: 0 }; this.position.set(0, 0, 0); }
+  chuter(dt, m) { const L = this.libre; if (!L) return; { const x = L.h.x - m.X, z = L.h.z - m.Z, d = Math.hypot(x, z) || .01, r = 1.55 * clamp(L.t * 1.6, 0, 1); if (d < r) { const k = (r - d) / d * Math.min(1, dt * 9); L.h.x += x * k; L.h.z += z * k; } }   // la moto et le pilote ne se traversent pas
+     L.t += dt; const G = this.G, X = this.X, t = clamp(L.t / .75, 0, 1), k = t * t * (3 - 2 * t); L.v.y -= 9.81 * dt; L.h.addScaledVector(L.v, dt); const bas = L.sol(L.h.x, L.h.z) + .15; if (L.h.y < bas) { L.h.y = bas; if (L.v.y < 0) L.v.y *= -.15; const V0 = Math.hypot(L.v.x, L.v.z), f = Math.max(0, V0 - 5.2 * dt) / (V0 || 1); L.v.x *= f; L.v.z *= f; }
+    // orientation finale : à plat ventre (ou sur le dos), tête vers l'avant
+    const cible = rot(0, 1, 0, -L.psi).multiply(L.dos ? rot(0, 0, 1, Math.PI / 2) : rot(0, 0, 1, -Math.PI / 2)); this.quaternion.copy(L.q).slerp(cible, k); const V0 = Math.hypot(L.v.x, L.v.z), se = Math.min(1, V0 / 6) * k;
+    const os = (n, q) => G[n].copy(L.G0[n]).slerp(q, k), id = new Q4(); os('bassin', id); X.bassin.set(0, 0, 0); const so = L.dos ? -1 : 1; for (const [n, d] of [['dos1', 10], ['dos2', 26], ['dos3', 34]]) os(n, rot(0, 0, 1, (L.dos ? d : d + 4) * RAD));   /* la pose de repos est penchée : on redresse */ for (const n of ['dos1', 'dos2', 'dos3']) this._fk(n); os('cou', rot(0, 0, 1, (L.dos ? 24 : 44) * RAD)); this._fk('cou'); os('tete', rot(0, 0, 1, (L.dos ? 8 : 42) * RAD)); this._fk('tete');
+    for (const s of ['R', 'L']) { const q = '.' + s, r = this.r[s], z = r.k; for (const n of ['clav', 'bras']) { G['clav' + q].copy(G.dos3); this._fk(n + q); } const e = X['bras' + q].clone().add(new V3(.03 * Math.sin(L.t * 13 + z) * se, s === 'R' ? .30 : .12, z * (s === 'R' ? .22 : .38))), _ = e.x = so * .085 + .02 * Math.sin(L.t * 13 + z) * se, h0 = this.libre['m' + s] ||= X['main' + q].clone().sub(X.bassin); this._deux('bras' + q, 'avbras' + q, 'main' + q, h0.clone().lerp(e, k), r.l1, r.l2, new V3(0, -.3, z)); for (const n of ['torsion', 'main']) { G[n + q].copy(L.G0[n + q]).slerp(G['avbras' + q], k); if (n === 'torsion') this._fk(n + q); } this._fk('main' + q); for (let d = 1; d < 6; d++) for (let i = 1; i < 4; i++) { const nn = `d${d}${i}${q}`; G[nn].copy(G['main' + q]); this._fk(nn); }
+      G['cuisse' + q].copy(G.bassin); this._fk('cuisse' + q); const p0 = this.libre['p' + s] ||= X['pied' + q].clone().sub(X.bassin), pc = X['cuisse' + q].clone().add(new V3(so * .035, s === 'R' ? -.80 : -.70, z * (.08 + .06 * Math.sin(L.t * 11) * se))); this._deux('cuisse' + q, 'jambe' + q, 'pied' + q, p0.clone().lerp(pc, k), r.j1, r.j2, new V3(1 - k, .2, .25 * k * z + .5 * z)); G['pied' + q].copy(L.G0['pied' + q]).slerp(L.dos ? rot(0, 1, 0, -z * .6) : rot(0, 0, 1, -1.32), k); G['orteils' + q].copy(G['pied' + q]); this._fk('orteils' + q); }
+    this._poser(); this.position.copy(L.h); }
+  remonter(corps) { this.libre = null; this.a = undefined; this.position.set(0, 0, 0); this.quaternion.identity(); corps.add(this); }
+}
+export async function chargerPilote(url) { const r = await fetch(url); if (!r.ok) throw Error(r.status); return new Pilote(await r.json()); }
